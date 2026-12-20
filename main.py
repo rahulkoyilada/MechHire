@@ -11,6 +11,7 @@ from email.message import EmailMessage
 import requests
 
 from config import PROFILE
+from icons import make_icons
 from sources import fetch_adzuna, fetch_jooble, fetch_greenhouse, fetch_lever
 
 DB_PATH = "jobs.db"
@@ -40,9 +41,10 @@ INDEX_HTML = """<!doctype html>
 <meta name="theme-color" content="#0b1220">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="MechHire">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.json">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icon.svg">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>MechHire</title>
 <style>
 *{box-sizing:border-box}
@@ -144,6 +146,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 """
 
 MANIFEST_JSON = """{
+  "id": "./",
   "name": "MechHire - Rahul's Job Board",
   "short_name": "MechHire",
   "start_url": "./",
@@ -152,12 +155,14 @@ MANIFEST_JSON = """{
   "background_color": "#0b1220",
   "theme_color": "#0b1220",
   "icons": [
-    {"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
   ]
 }
 """
 
-SERVICE_WORKER_JS = """const CACHE = 'mechhire-v1';
+SERVICE_WORKER_JS = """const CACHE = 'mechhire-v2';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {
@@ -177,13 +182,6 @@ self.addEventListener('fetch', e => {
     }
   })());
 });
-"""
-
-ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-<rect width="512" height="512" rx="110" fill="#0b1220"/>
-<circle cx="256" cy="256" r="150" fill="none" stroke="#0ea5e9" stroke-width="40"/>
-<circle cx="256" cy="256" r="50" fill="#0ea5e9"/>
-</svg>
 """
 
 
@@ -248,7 +246,6 @@ def init_db(con):
             matched TEXT, first_seen TEXT, notified INTEGER DEFAULT 0
         )
     """)
-    # Upgrade databases created by earlier versions of this script
     columns = [row[1] for row in con.execute("PRAGMA table_info(jobs)")]
     if "notified" not in columns:
         con.execute("ALTER TABLE jobs ADD COLUMN notified INTEGER DEFAULT 0")
@@ -408,7 +405,7 @@ def write_site(con, updated):
         })
 
     os.makedirs(DOCS_DIR, exist_ok=True)
-    files = {
+    text_files = {
         "jobs.json": json.dumps(
             {"updated": updated, "count": len(jobs), "jobs": jobs},
             ensure_ascii=False,
@@ -416,11 +413,14 @@ def write_site(con, updated):
         "index.html": INDEX_HTML,
         "manifest.json": MANIFEST_JSON,
         "sw.js": SERVICE_WORKER_JS,
-        "icon.svg": ICON_SVG,
     }
-    for name, content in files.items():
+    for name, content in text_files.items():
         with open(os.path.join(DOCS_DIR, name), "w", encoding="utf-8") as f:
             f.write(content)
+
+    for name, data in make_icons().items():
+        with open(os.path.join(DOCS_DIR, name), "wb") as f:
+            f.write(data)
 
 
 def main():
