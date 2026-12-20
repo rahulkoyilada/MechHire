@@ -69,6 +69,13 @@ def esc(value):
     return html.escape(str(value or ""), quote=True)
 
 
+def to_plain(text):
+    """Convert the HTML message to plain text, keeping links as 'label: url'."""
+    text = re.sub(r'<a href="([^"]+)">([^<]+)</a>', r"\2: \1", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    return html.unescape(text)
+
+
 def job_key(job):
     raw = f"{job['company']}|{job['title']}|{job['location']}".lower()
     raw = re.sub(r"[^a-z0-9]+", " ", raw).strip()
@@ -112,42 +119,61 @@ def score_job(job):
 
 
 def send_telegram(text):
-    token = os.getenv("TELEGRAM_BOT_TOKEN")
-    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    chat_id = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
     if not token or not chat_id:
+        print("[Telegram] skipped: token or chat id missing")
         return
+
+    text = text[:4000]  # Telegram limit is 4096 characters
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
     try:
-        requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={
-                "chat_id": chat_id,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            },
-            timeout=20,
-        ).raise_for_status()
+        r = requests.post(url, json=payload, timeout=20)
+        if r.status_code == 400:
+            # Retry as plain text in case the HTML formatting caused the error
+            r = requests.post(
+                url,
+                json={
+                    "chat_id": chat_id,
+                    "text": to_plain(text),
+                    "disable_web_page_preview": True,
+                },
+                timeout=20,
+            )
+        if r.status_code == 200:
+            print("[Telegram] sent")
+        else:
+            print(f"[Telegram] failed {r.status_code}: {r.text}")
     except Exception as e:
-        print(f"Telegram failed: {e}")
+        print(f"[Telegram] error: {e}")
 
 
 def send_email(subject, body):
-    sender = os.getenv("EMAIL_FROM")
-    password = os.getenv("EMAIL_APP_PASSWORD")
-    recipient = os.getenv("EMAIL_TO") or sender
+    sender = (os.getenv("EMAIL_FROM") or "").strip()
+    password = (os.getenv("EMAIL_APP_PASSWORD") or "").replace(" ", "").strip()
+    recipient = (os.getenv("EMAIL_TO") or "").strip() or sender
     if not sender or not password:
+        print("[Email] skipped: sender or password missing")
         return
+
     try:
         msg = EmailMessage()
-        msg["Subject"] = subject
+        msg["Subject"] = subject.replace("\r", " ").replace("\n", " ")
         msg["From"] = sender
         msg["To"] = recipient
         msg.set_content(body)
         with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
             server.login(sender, password)
             server.send_message(msg)
+        print("[Email] sent")
     except Exception as e:
-        print(f"Email failed: {e}")
+        print(f"[Email] failed: {e}")
 
 
 def format_telegram(job):
@@ -227,7 +253,7 @@ def main():
         if not job.get("title") or not job.get("url"):
             continue
 
-        eligible, reason = check_eligibility(job)
+        eligible, _reason = check_eligibility(job)
         if not eligible:
             continue
 
@@ -257,11 +283,21 @@ def main():
 
     new_jobs.sort(key=lambda j: j["score"], reverse=True)
     print(f"{len(new_jobs)} new matching jobs")
+
+    # Status message only for manual runs, so scheduled runs stay quiet
+    if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        send_telegram(
+            f"✅ MechHire manual run complete\n"
+            f"Raw postings fetched: {len(raw)}\n"
+            f"New matching jobs: {len(new_jobs)}"
+        )
+
     if not new_jobs:
         return
 
-    for job in new_jobs[:10]:  # limit Telegram spam per run
+    for job in new_jobs[:10]:  # limit Telegram messages per run
         send_telegram(format_telegram(job))
+
     send_email(
         f"[MechHire] {len(new_jobs)} new mechanical job(s)",
         format_email(new_jobs),
