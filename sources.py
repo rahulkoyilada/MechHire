@@ -35,7 +35,9 @@ def fetch_adzuna(queries, country="in"):
                 timeout=TIMEOUT,
             )
             r.raise_for_status()
-            for item in r.json().get("results", []):
+            results = r.json().get("results", [])
+            print(f"[Adzuna] '{query}' -> {len(results)} results")
+            for item in results:
                 jobs.append({
                     "title": item.get("title", ""),
                     "company": (item.get("company") or {}).get("display_name", ""),
