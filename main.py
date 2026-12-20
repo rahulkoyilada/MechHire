@@ -1,10 +1,11 @@
 import hashlib
 import html
+import json
 import os
 import re
 import smtplib
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 import requests
@@ -13,7 +14,10 @@ from config import PROFILE
 from sources import fetch_adzuna, fetch_jooble, fetch_greenhouse, fetch_lever
 
 DB_PATH = "jobs.db"
-DASHBOARD_PATH = "docs/index.html"
+DOCS_DIR = "docs"
+DASHBOARD_URL = "https://rahulkoyilada.github.io/MechHire/"
+MAX_ALERTS_PER_RUN = 10
+IST = timezone(timedelta(hours=5, minutes=30))
 
 SENIOR_PATTERN = re.compile(
     r"\b(senior|sr|principal|lead|manager|architect|director|head|chief|vice president)\b",
@@ -28,41 +32,159 @@ BATCH_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-DASHBOARD_TEMPLATE = """<!doctype html>
-<html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MechHire – Rahul</title>
+INDEX_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MechHire">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>MechHire</title>
 <style>
-body{margin:0;font-family:system-ui,Arial,sans-serif;background:#0b1220;color:#e5e7eb}
-header{padding:24px;background:#111a2e;border-bottom:1px solid #1e293b}
-h1{margin:0;font-size:22px}
-main{padding:20px;max-width:900px;margin:auto}
-input{width:100%;padding:12px;border-radius:10px;border:1px solid #334155;background:#0f172a;color:#e5e7eb;font-size:16px;box-sizing:border-box}
-.card{background:#111a2e;border:1px solid #1e293b;border-radius:14px;padding:16px;margin:14px 0;position:relative}
-.score{position:absolute;right:16px;top:16px;background:#0ea5e9;color:#02131f;font-weight:700;border-radius:999px;padding:4px 12px}
-h3{margin:0 0 6px 0;font-size:18px;padding-right:70px}
-.tags{color:#7dd3fc;font-size:14px}
-.meta{color:#94a3b8;font-size:13px}
-a{color:#38bdf8}
-</style></head>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Arial,sans-serif;background:#0b1220;color:#e5e7eb;padding-bottom:env(safe-area-inset-bottom)}
+header{position:sticky;top:0;z-index:5;padding:16px 16px 12px;background:#111a2e;border-bottom:1px solid #1e293b;padding-top:calc(16px + env(safe-area-inset-top))}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+h1{margin:0;font-size:20px}
+#status{margin:4px 0 0;color:#94a3b8;font-size:13px}
+button{background:#0ea5e9;color:#02131f;border:0;border-radius:10px;padding:10px 14px;font-weight:700;font-size:14px;cursor:pointer}
+main{padding:14px;max-width:720px;margin:auto}
+input{width:100%;padding:13px;border-radius:12px;border:1px solid #334155;background:#0f172a;color:#e5e7eb;font-size:16px}
+#count{color:#94a3b8;font-size:13px;margin:10px 2px 0}
+.card{background:#111a2e;border:1px solid #1e293b;border-radius:14px;padding:14px;margin:12px 0}
+.top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+h3{margin:0;font-size:17px;line-height:1.3}
+.score{background:#0ea5e9;color:#02131f;font-weight:700;border-radius:999px;padding:3px 10px;font-size:13px;white-space:nowrap}
+.company{margin:8px 0 4px;font-size:14px;color:#cbd5e1}
+.tags{margin:4px 0;color:#7dd3fc;font-size:13px}
+.meta{margin:4px 0 10px;color:#64748b;font-size:12px}
+.btn{display:inline-block;background:#1e293b;color:#38bdf8;text-decoration:none;padding:9px 14px;border-radius:10px;font-weight:600;font-size:14px}
+.empty{color:#94a3b8;text-align:center;padding:30px 10px}
+</style>
+</head>
 <body>
 <header>
-  <h1>⚙️ MechHire — Rahul's Job Board</h1>
-  <p style="margin:6px 0 0;color:#94a3b8">Updated: __UPDATED__ · __COUNT__ jobs</p>
+  <div class="row">
+    <h1>⚙️ MechHire</h1>
+    <button id="refresh">Refresh</button>
+  </div>
+  <p id="status">Loading…</p>
 </header>
 <main>
-  <input id="q" placeholder="Filter by title, company, location or skill…">
-  __CARDS__
+  <input id="q" placeholder="Search title, company, location, skill…" autocomplete="off">
+  <div id="count"></div>
+  <div id="list"></div>
 </main>
 <script>
-document.getElementById('q').addEventListener('input', e => {
-  const v = e.target.value.toLowerCase();
-  document.querySelectorAll('.card').forEach(c => {
-    c.style.display = c.innerText.toLowerCase().includes(v) ? '' : 'none';
-  });
-});
+const $ = id => document.getElementById(id);
+let jobs = [];
+
+function makeEl(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function render() {
+  const q = $('q').value.trim().toLowerCase();
+  const list = $('list');
+  list.replaceChildren();
+  const shown = jobs.filter(j => !q || j.search.includes(q));
+  $('count').textContent = shown.length + ' of ' + jobs.length + ' jobs';
+  if (!shown.length) {
+    list.append(makeEl('p', 'empty', jobs.length
+      ? 'No jobs match your search.'
+      : 'No jobs yet. New matches will appear here after the next check.'));
+    return;
+  }
+  for (const j of shown) {
+    const card = makeEl('article', 'card');
+    const top = makeEl('div', 'top');
+    top.append(makeEl('h3', '', j.title), makeEl('span', 'score', String(j.score)));
+    card.append(top);
+    card.append(makeEl('p', 'company', j.company + ' · ' + j.location));
+    card.append(makeEl('p', 'tags', j.matched.join(' • ')));
+    card.append(makeEl('p', 'meta', j.source + ' · found ' + j.first_seen));
+    const a = makeEl('a', 'btn', 'Open job →');
+    a.href = /^https?:\/\//.test(j.url) ? j.url : '#';
+    a.target = '_blank';
+    a.rel = 'noopener';
+    card.append(a);
+    list.append(card);
+  }
+}
+
+async function load() {
+  $('status').textContent = 'Loading latest jobs…';
+  try {
+    const res = await fetch('jobs.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    jobs = data.jobs || [];
+    $('status').textContent = 'Last updated ' + data.updated;
+  } catch (e) {
+    $('status').textContent = 'Could not load jobs (' + e.message + '). Check your connection and tap Refresh.';
+  }
+  render();
+}
+
+$('q').addEventListener('input', render);
+$('refresh').addEventListener('click', load);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+load();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 </script>
-</body></html>"""
+</body>
+</html>
+"""
+
+MANIFEST_JSON = """{
+  "name": "MechHire - Rahul's Job Board",
+  "short_name": "MechHire",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    {"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+  ]
+}
+"""
+
+SERVICE_WORKER_JS = """const CACHE = 'mechhire-v1';
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', e => {
+  if (e.request.method !== 'GET') return;
+  if (new URL(e.request.url).origin !== self.location.origin) return;
+  e.respondWith((async () => {
+    try {
+      const res = await fetch(e.request);
+      if (res.ok) {
+        const cache = await caches.open(CACHE);
+        cache.put(e.request, res.clone());
+      }
+      return res;
+    } catch (err) {
+      const cached = await caches.match(e.request);
+      return cached || Response.error();
+    }
+  })());
+});
+"""
+
+ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<rect width="512" height="512" rx="110" fill="#0b1220"/>
+<circle cx="256" cy="256" r="150" fill="none" stroke="#0ea5e9" stroke-width="40"/>
+<circle cx="256" cy="256" r="50" fill="#0ea5e9"/>
+</svg>
+"""
 
 
 def esc(value):
@@ -118,40 +240,104 @@ def score_job(job):
     return score, matched
 
 
+def init_db(con):
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS jobs (
+            key TEXT PRIMARY KEY, title TEXT, company TEXT, location TEXT,
+            url TEXT, source TEXT, posted TEXT, score INTEGER,
+            matched TEXT, first_seen TEXT, notified INTEGER DEFAULT 0
+        )
+    """)
+    # Upgrade databases created by earlier versions of this script
+    columns = [row[1] for row in con.execute("PRAGMA table_info(jobs)")]
+    if "notified" not in columns:
+        con.execute("ALTER TABLE jobs ADD COLUMN notified INTEGER DEFAULT 0")
+    con.commit()
+
+
+def store_new_jobs(con, raw, now_ist):
+    stored = 0
+    for job in raw:
+        if not job.get("title") or not job.get("url"):
+            continue
+
+        eligible, _reason = check_eligibility(job)
+        if not eligible:
+            continue
+
+        score, matched = score_job(job)
+        if score < PROFILE["min_score"]:
+            continue
+
+        key = job_key(job)
+        exists = con.execute(
+            "SELECT 1 FROM jobs WHERE key = ? OR url = ?", (key, job["url"])
+        ).fetchone()
+        if exists:
+            continue
+
+        con.execute(
+            """INSERT INTO jobs (key, title, company, location, url, source,
+                                 posted, score, matched, first_seen, notified)
+               VALUES (?,?,?,?,?,?,?,?,?,?,0)""",
+            (key, job["title"], job["company"], job["location"], job["url"],
+             job["source"], job["posted"], score, ", ".join(matched), now_ist),
+        )
+        stored += 1
+
+    con.commit()
+    return stored
+
+
+def get_pending(con):
+    """Jobs that have not yet been delivered on any channel."""
+    rows = con.execute(
+        """SELECT key, title, company, location, url, source, score, matched
+           FROM jobs WHERE notified = 0
+           ORDER BY score DESC, first_seen DESC LIMIT ?""",
+        (MAX_ALERTS_PER_RUN,),
+    ).fetchall()
+    return [
+        {
+            "key": key, "title": title, "company": company, "location": location,
+            "url": url, "source": source, "score": score,
+            "matched": [m for m in (matched or "").split(", ") if m],
+        }
+        for key, title, company, location, url, source, score, matched in rows
+    ]
+
+
 def send_telegram(text):
     token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
     chat_id = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
     if not token or not chat_id:
         print("[Telegram] skipped: token or chat id missing")
-        return
+        return False
 
     text = text[:4000]  # Telegram limit is 4096 characters
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
     try:
-        r = requests.post(url, json=payload, timeout=20)
+        r = requests.post(
+            url,
+            json={"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+                  "disable_web_page_preview": True},
+            timeout=20,
+        )
         if r.status_code == 400:
-            # Retry as plain text in case the HTML formatting caused the error
+            # Retry as plain text in case the HTML formatting was rejected
             r = requests.post(
                 url,
-                json={
-                    "chat_id": chat_id,
-                    "text": to_plain(text),
-                    "disable_web_page_preview": True,
-                },
+                json={"chat_id": chat_id, "text": to_plain(text),
+                      "disable_web_page_preview": True},
                 timeout=20,
             )
         if r.status_code == 200:
             print("[Telegram] sent")
-        else:
-            print(f"[Telegram] failed {r.status_code}: {r.text}")
+            return True
+        print(f"[Telegram] failed {r.status_code}: {r.text}")
     except Exception as e:
         print(f"[Telegram] error: {e}")
+    return False
 
 
 def send_email(subject, body):
@@ -160,7 +346,7 @@ def send_email(subject, body):
     recipient = (os.getenv("EMAIL_TO") or "").strip() or sender
     if not sender or not password:
         print("[Email] skipped: sender or password missing")
-        return
+        return False
 
     try:
         msg = EmailMessage()
@@ -172,8 +358,10 @@ def send_email(subject, body):
             server.login(sender, password)
             server.send_message(msg)
         print("[Email] sent")
+        return True
     except Exception as e:
         print(f"[Email] failed: {e}")
+        return False
 
 
 def format_telegram(job):
@@ -197,46 +385,47 @@ def format_email(jobs):
             f"Source: {j['source']}\n"
             f"{j['url']}\n"
         )
+    blocks.append(f"Open your dashboard: {DASHBOARD_URL}")
     return "\n".join(blocks)
 
 
-def render_dashboard(con, updated):
+def write_site(con, updated):
     rows = con.execute(
         """SELECT title, company, location, url, source, score, matched, first_seen
-           FROM jobs ORDER BY score DESC, first_seen DESC LIMIT 500"""
+           FROM jobs ORDER BY score DESC, first_seen DESC LIMIT 300"""
     ).fetchall()
 
-    cards = []
+    jobs = []
     for title, company, location, url, source, score, matched, first_seen in rows:
-        cards.append(
-            f'<div class="card"><span class="score">{score}</span>'
-            f"<h3>{esc(title)}</h3>"
-            f"<p><b>{esc(company)}</b> · {esc(location)}</p>"
-            f'<p class="tags">{esc(matched)}</p>'
-            f'<p class="meta">Source: {esc(source)} · First seen: {esc(first_seen)}</p>'
-            f'<a href="{esc(url)}" target="_blank" rel="noopener">Open job →</a></div>'
-        )
+        tags = [m for m in (matched or "").split(", ") if m]
+        jobs.append({
+            "title": title, "company": company, "location": location,
+            "url": url, "source": source, "score": score,
+            "matched": tags, "first_seen": first_seen,
+            "search": " ".join(
+                [title or "", company or "", location or "", source or "", " ".join(tags)]
+            ).lower(),
+        })
 
-    page = (
-        DASHBOARD_TEMPLATE
-        .replace("__UPDATED__", updated)
-        .replace("__COUNT__", str(len(rows)))
-        .replace("__CARDS__", "\n".join(cards) or "<p>No matching jobs yet.</p>")
-    )
-    os.makedirs(os.path.dirname(DASHBOARD_PATH), exist_ok=True)
-    with open(DASHBOARD_PATH, "w", encoding="utf-8") as f:
-        f.write(page)
+    os.makedirs(DOCS_DIR, exist_ok=True)
+    files = {
+        "jobs.json": json.dumps(
+            {"updated": updated, "count": len(jobs), "jobs": jobs},
+            ensure_ascii=False,
+        ),
+        "index.html": INDEX_HTML,
+        "manifest.json": MANIFEST_JSON,
+        "sw.js": SERVICE_WORKER_JS,
+        "icon.svg": ICON_SVG,
+    }
+    for name, content in files.items():
+        with open(os.path.join(DOCS_DIR, name), "w", encoding="utf-8") as f:
+            f.write(content)
 
 
 def main():
     con = sqlite3.connect(DB_PATH)
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS jobs (
-            key TEXT PRIMARY KEY, title TEXT, company TEXT, location TEXT,
-            url TEXT, source TEXT, posted TEXT, score INTEGER,
-            matched TEXT, first_seen TEXT
-        )
-    """)
+    init_db(con)
 
     queries = PROFILE["search_queries"]
     raw = []
@@ -246,62 +435,43 @@ def main():
     raw += fetch_lever(PROFILE["lever_companies"])
     print(f"Fetched {len(raw)} raw postings")
 
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    new_jobs = []
+    now_ist = datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST")
+    stored = store_new_jobs(con, raw, now_ist)
+    print(f"{stored} new matching jobs stored")
 
-    for job in raw:
-        if not job.get("title") or not job.get("url"):
-            continue
+    pending = get_pending(con)
+    print(f"{len(pending)} jobs waiting to be sent")
 
-        eligible, _reason = check_eligibility(job)
-        if not eligible:
-            continue
+    if pending:
+        delivered = set()
+        for job in pending:
+            if send_telegram(format_telegram(job)):
+                delivered.add(job["key"])
 
-        score, matched = score_job(job)
-        if score < PROFILE["min_score"]:
-            continue
+        subject = f"[MechHire] {len(pending)} new mechanical job(s)"
+        if send_email(subject, format_email(pending)):
+            delivered = {job["key"] for job in pending}
 
-        key = job_key(job)
-        exists = con.execute(
-            "SELECT 1 FROM jobs WHERE key = ? OR url = ?", (key, job["url"])
-        ).fetchone()
-        if exists:
-            continue
+        if delivered:
+            con.executemany(
+                "UPDATE jobs SET notified = 1 WHERE key = ?",
+                [(key,) for key in delivered],
+            )
+            con.commit()
+        print(f"{len(delivered)} jobs marked as sent")
 
-        con.execute(
-            """INSERT INTO jobs (key, title, company, location, url, source,
-                                 posted, score, matched, first_seen)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (key, job["title"], job["company"], job["location"], job["url"],
-             job["source"], job["posted"], score, ", ".join(matched), now),
-        )
-        new_jobs.append({**job, "score": score, "matched": matched})
-
-    con.commit()
-    render_dashboard(con, now)
+    write_site(con, now_ist)
     con.close()
-
-    new_jobs.sort(key=lambda j: j["score"], reverse=True)
-    print(f"{len(new_jobs)} new matching jobs")
 
     # Status message only for manual runs, so scheduled runs stay quiet
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
         send_telegram(
             f"✅ MechHire manual run complete\n"
             f"Raw postings fetched: {len(raw)}\n"
-            f"New matching jobs: {len(new_jobs)}"
+            f"New matching jobs: {stored}\n"
+            f"Sent now: {len(pending)}\n"
+            f"Dashboard: {DASHBOARD_URL}"
         )
-
-    if not new_jobs:
-        return
-
-    for job in new_jobs[:10]:  # limit Telegram messages per run
-        send_telegram(format_telegram(job))
-
-    send_email(
-        f"[MechHire] {len(new_jobs)} new mechanical job(s)",
-        format_email(new_jobs),
-    )
 
 
 if __name__ == "__main__":
