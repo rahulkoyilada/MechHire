@@ -17,7 +17,9 @@ def fetch_adzuna(queries, country="in"):
     app_id = os.getenv("ADZUNA_APP_ID")
     app_key = os.getenv("ADZUNA_APP_KEY")
     if not app_id or not app_key:
+        print("[Adzuna] skipped: keys missing")
         return []
+
     jobs = []
     for query in queries:
         try:
@@ -34,6 +36,7 @@ def fetch_adzuna(queries, country="in"):
                 },
                 timeout=TIMEOUT,
             )
+            print(f"[Adzuna] '{query}' status={r.status_code}")
             r.raise_for_status()
             results = r.json().get("results", [])
             print(f"[Adzuna] '{query}' -> {len(results)} results")
@@ -55,7 +58,9 @@ def fetch_adzuna(queries, country="in"):
 def fetch_jooble(queries, location="India"):
     key = os.getenv("JOOBLE_API_KEY")
     if not key:
+        print("[Jooble] skipped: key missing")
         return []
+
     jobs = []
     for query in queries:
         try:
