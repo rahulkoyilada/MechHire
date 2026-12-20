@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MechHire – Rahul</title>
+<style>
+body{margin:0;font-family:system-ui,Arial,sans-serif;background:#0b1220;color:#e5e7eb}
+header{padding:24px;background:#111a2e;border-bottom:1px solid #1e293b}
+h1{margin:0;font-size:22px}
+main{padding:20px;max-width:900px;margin:auto}
+input{width:100%;padding:12px;border-radius:10px;border:1px solid #334155;background:#0f172a;color:#e5e7eb;font-size:16px;box-sizing:border-box}
+.card{background:#111a2e;border:1px solid #1e293b;border-radius:14px;padding:16px;margin:14px 0;position:relative}
+.score{position:absolute;right:16px;top:16px;background:#0ea5e9;color:#02131f;font-weight:700;border-radius:999px;padding:4px 12px}
+h3{margin:0 0 6px 0;font-size:18px;padding-right:70px}
+.tags{color:#7dd3fc;font-size:14px}
+.meta{color:#94a3b8;font-size:13px}
+a{color:#38bdf8}
+</style></head>
+<body>
+<header>
+  <h1>⚙️ MechHire — Rahul's Job Board</h1>
+  <p style="margin:6px 0 0;color:#94a3b8">Updated: 2026-12-20 08:16 UTC · 0 jobs</p>
+</header>
+<main>
+  <input id="q" placeholder="Filter by title, company, location or skill…">
+  <p>No matching jobs yet.</p>
+</main>
+<script>
+document.getElementById('q').addEventListener('input', e => {
+  const v = e.target.value.toLowerCase();
+  document.querySelectorAll('.card').forEach(c => {
+    c.style.display = c.innerText.toLowerCase().includes(v) ? '' : 'none';
+  });
+});
+</script>
+</body></html>
