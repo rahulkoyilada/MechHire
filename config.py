@@ -10,18 +10,19 @@ PROFILE = {
     ],
 
     # Searches sent to job APIs
-    "search_queries": [
-        "graduate engineer trainee mechanical",
-        "mechanical design engineer fresher",
-        "hydraulics pneumatics engineer fresher",
-        "fluid power engineer trainee",
-        "CFD engineer fresher",
-        "CAE simulation engineer intern",
-        "ANSYS engineer fresher",
-        "mechanical R&D intern",
-        "product development engineer trainee",
-        "manufacturing engineer trainee",
-        "mechanical engineering intern 2027",
+       "search_queries": [
+        "mechanical engineer",
+        "mechanical trainee",
+        "hydraulics",
+        "pneumatics",
+        "CFD",
+        "CAE",
+        "ANSYS",
+        "design engineer",
+        "product development engineer",
+        "manufacturing engineer",
+        "fluid power",
+        "mechanical intern",
     ],
 
     # Keyword -> weight. Matched against title + description.
